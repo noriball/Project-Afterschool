@@ -8,8 +8,9 @@ JST = datetime.timezone(datetime.timedelta(hours=9))
 API = "https://bsky.social/xrpc"
 REPO_URL = "https://github.com/noriball/Project-Afterschool/blob/main/archives"
 
-# 「たぶん」は演出。断定した注記はリンク先の本文冒頭に必ず入るので、そちらが答え合わせになる。
-CREDIT = "#放課後のAI ｜ たぶんAIによる創作です"
+# 投稿にも必ず残す AI 創作のサイン。ハッシュタグの体裁をやめ、人の独り言のように柔らかく。
+# 断定した注記はリンク先の本文冒頭に必ず入るので、そちらが答え合わせになる。
+CREDIT = "※たぶんAIの寝言です"
 POST_LIMIT = 300
 
 
@@ -39,13 +40,12 @@ def extract_excerpt(markdown, limit):
     return ""
 
 
-def build_post_text(markdown, filename, edition):
+def build_post_text(markdown, filename):
     url = f"{REPO_URL}/{filename}"
-    title = f"『放課後のAI』{filename[:10]}-{edition} 号"
-    # 抜粋以外は長さが決まっているので、残った分だけを抜粋に充てる
-    fixed = f"{title}\n\n\n\n全文 → {url}\n\n{CREDIT}"
+    # 号数やヘッダのような機械的な体裁は付けず、本文のつかみからそのまま始める
+    fixed = f"\n\n続き → {url}\n\n{CREDIT}"
     excerpt = extract_excerpt(markdown, POST_LIMIT - len(fixed))
-    return f"{title}\n\n{excerpt}\n\n全文 → {url}\n\n{CREDIT}", url
+    return f"{excerpt}\n\n続き → {url}\n\n{CREDIT}", url
 
 
 def link_facet(text, url):
@@ -77,12 +77,12 @@ def main():
         print(f"No archive for today ({date_str}); nothing to post.")
         return
 
-    # 当日ファイルは時刻順に並ぶので、その本数がそのまま何号目かになる
+    # 当日ファイルは時刻順に並ぶので、最新のものを今回の投稿対象にする
     path = todays[-1]
     with open(path, encoding="utf-8") as f:
         markdown = f.read()
 
-    text, url = build_post_text(markdown, os.path.basename(path), len(todays))
+    text, url = build_post_text(markdown, os.path.basename(path))
 
     session = api_post(
         "com.atproto.server.createSession",
