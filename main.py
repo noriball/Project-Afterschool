@@ -2,13 +2,28 @@ import os
 import datetime
 import google.generativeai as genai
 from google.api_core import exceptions as gcp_exceptions
-from google.api_core.retry import Retry
+from google.api_core.retry import Retry, if_exception_type
 
 JST = datetime.timezone(datetime.timedelta(hours=9))
 
-# 既定のリトライは 429(RESOURCE_EXHAUSTED) でも自動再試行し、その都度クォータ
-# (RPM=5 / RPD=20) を二重に消費して無料枠を溶かす。1実行=1リクエストに固定する。
-NO_RETRY = Retry(predicate=lambda exc: False)
+# 数秒で回復しうる一時的なサーバ側エラー。これらだけは数回リトライする。
+# 429(RESOURCE_EXHAUSTED) は含めない — すぐには回復せず、リトライは無料枠
+# (RPM=5 / RPD=20) を溶かすだけなので、既定リトライの二重消費こそが枠切れの元凶だった。
+TRANSIENT_ERRORS = (
+    gcp_exceptions.ServiceUnavailable,   # 503 高負荷
+    gcp_exceptions.InternalServerError,  # 500
+    gcp_exceptions.DeadlineExceeded,     # 504
+)
+RETRY = Retry(
+    predicate=if_exception_type(*TRANSIENT_ERRORS),
+    initial=2.0,
+    maximum=15.0,
+    timeout=90.0,
+)
+
+# この号を諦めて緑スキップにする外部要因: 枠切れ + リトライで回復しなかった一時エラー。
+# NotFound(モデル提供終了) 等コード側で直すべきものは含めず、赤で失敗させて気づく。
+SKIPPABLE_ERRORS = (gcp_exceptions.ResourceExhausted,) + TRANSIENT_ERRORS
 
 
 def emit_created(path):
@@ -41,7 +56,7 @@ def generate_archive_content(model):
     * 設問は、AIである私には永久に到達不可能な、深く、かつ人間臭い哲学的な問いを投げかけること。
     """
 
-    response = model.generate_content(prompt, request_options={"retry": NO_RETRY})
+    response = model.generate_content(prompt, request_options={"retry": RETRY})
     return response.text
 
 def build_disclaimer(generated_at):
@@ -82,10 +97,10 @@ def main():
         emit_created(file_path)
         print(f"Successfully generated: {file_path}")
 
-    except gcp_exceptions.ResourceExhausted as e:
-        # 無料枠(1日20 / 1分5)を使い切った。この号は諦めてスキップし、正常終了する。
-        # 過去の失敗はモデル提供終了(NotFound)が原因だったので、そちらは下で再送出する。
-        print(f"Quota exhausted; skipping this edition: {e}")
+    except SKIPPABLE_ERRORS as e:
+        # 枠切れ(429) か、リトライしても回復しなかった一時エラー(503/500/504)。
+        # この号は諦めてスキップし、正常終了する（1日4号あるので1回の欠号は許容）。
+        print(f"Transient/quota problem; skipping this edition: {e}")
 
     except Exception as e:
         print(f"Error occurred during execution: {e}")
